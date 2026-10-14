@@ -22,10 +22,67 @@ class DateFilter extends BaseAdvancedFilter
     }
 
 
-    private function wrapDateColumn($query, $property): string
+    /**
+     * A comparison against a calendar day, written on the bare column.
+     *
+     * `DATE(column) = day` reads the same rows as `column >= day AND column <
+     * next day`, but a function around the column stops MySQL from using an
+     * index on it: every row of the table is read to compute it. The bounds
+     * keep the index usable, on DATE and DATETIME/TIMESTAMP columns alike
+     * (`< next day` keeps the last microsecond of the day in). With time
+     * (DateTimeFilter) the moment is compared as it is.
+     */
+    private function compareDay($query, string $property, string $operator, string $date): void
     {
-        $column = $query->getGrammar()->wrap($property);
-        return $this->withTime ? $column : "DATE({$column})";
+        if ($this->withTime) {
+            $query->where($property, $operator, $date);
+            return;
+        }
+
+        $next = $this->nextDay($date);
+
+        match ($operator) {
+            '=' => $query->where($property, '>=', $date)->where($property, '<', $next),
+            '<>' => $query->where(fn ($outside) => $outside->where($property, '<', $date)->orWhere($property, '>=', $next)),
+            '<' => $query->where($property, '<', $date),
+            '<=' => $query->where($property, '<', $next),
+            '>' => $query->where($property, '>=', $next),
+            '>=' => $query->where($property, '>=', $date),
+        };
+    }
+
+    /** A value that is not a date in the filter format filters nothing. */
+    private function compareParsedDay($query, string $property, string $operator, ?string $value, string $format): void
+    {
+        $date = $this->parseDate($value, $format);
+        if ($date !== null) {
+            $this->compareDay($query, $property, $operator, $date);
+        }
+    }
+
+    /** From the first to the last day, both whole (see compareDay()). */
+    private function betweenDays($query, string $property, string $from, string $to): void
+    {
+        if ($this->withTime) {
+            $query->whereBetween($property, [$from, $to]);
+            return;
+        }
+
+        $query->where($property, '>=', $from)->where($property, '<', $this->nextDay($to));
+    }
+
+    private function nextDay(string $date): string
+    {
+        return (new DateTime($date))->modify('+1 day')->format('Y-m-d');
+    }
+
+    /** From the first day of a month to the first day of the month after another. */
+    private function betweenMonths($query, string $property, int $fromMonth, int $fromYear, int $toMonth, int $toYear): void
+    {
+        $from = sprintf('%04d-%02d-01', $fromYear, $fromMonth);
+        $until = (new DateTime(sprintf('%04d-%02d-01', $toYear, $toMonth)))->modify('+1 month')->format('Y-m-d');
+
+        $query->where($property, '>=', $from)->where($property, '<', $until);
     }
 
     private function parseDate(?string $value, string $format): ?string
@@ -61,12 +118,8 @@ class DateFilter extends BaseAdvancedFilter
             return;
         }
         [$month, $year] = $parsed;
-        $column = $query->getGrammar()->wrap($property);
 
-        $query->whereRaw(
-            "MONTH({$column}) = ? AND YEAR({$column}) = ?",
-            [$month, $year]
-        );
+        $this->betweenMonths($query, $property, $month, $year, $month, $year);
     }
 
     private function applyRelativeFilter($query, $property, mixed $value): void
@@ -80,8 +133,8 @@ class DateFilter extends BaseAdvancedFilter
             return;
         }
 
-        $column = "DATE({$query->getGrammar()->wrap($property)})";
-        $query->whereRaw("{$column} between ? and ?", $range);
+        // Whole days with or without time, as `DATE(column) BETWEEN` read them.
+        $query->where($property, '>=', $range[0])->where($property, '<', $this->nextDay($range[1]));
     }
 
     /** @return array{string, string}|null */
@@ -148,82 +201,22 @@ class DateFilter extends BaseAdvancedFilter
 
         return [
             'eq' => [
-                'query' => function($query, $value, $property) use ($soloFormat) {
-                    $column = $this->wrapDateColumn($query, $property);
-                    $date = $this->parseDate($value[0], $soloFormat);
-                    if ($date === null) {
-                        return;
-                    }
-                    $query->whereRaw(
-                        "{$column} = ?",
-                        [$date]
-                    );
-                }
+                'query' => fn ($query, $value, $property) => $this->compareParsedDay($query, $property, '=', $value[0], $soloFormat)
             ],
             'neq' => [
-                'query' => function($query, $value, $property) use ($soloFormat) {
-                    $column = $this->wrapDateColumn($query, $property);
-                    $date = $this->parseDate($value[0], $soloFormat);
-                    if ($date === null) {
-                        return;
-                    }
-                    $query->whereRaw(
-                        "{$column} <> ?",
-                        [$date]
-                    );
-                }
+                'query' => fn ($query, $value, $property) => $this->compareParsedDay($query, $property, '<>', $value[0], $soloFormat)
             ],
             'lt' => [
-                'query' => function($query, $value, $property) use ($soloFormat) {
-                    $column = $this->wrapDateColumn($query, $property);
-                    $date = $this->parseDate($value[0], $soloFormat);
-                    if ($date === null) {
-                        return;
-                    }
-                    $query->whereRaw(
-                        "{$column} < ?",
-                        [$date]
-                    );
-                }
+                'query' => fn ($query, $value, $property) => $this->compareParsedDay($query, $property, '<', $value[0], $soloFormat)
             ],
             'lte' => [
-                'query' => function($query, $value, $property) use ($soloFormat) {
-                    $column = $this->wrapDateColumn($query, $property);
-                    $date = $this->parseDate($value[0], $soloFormat);
-                    if ($date === null) {
-                        return;
-                    }
-                    $query->whereRaw(
-                        "{$column} <= ?",
-                        [$date]
-                    );
-                }
+                'query' => fn ($query, $value, $property) => $this->compareParsedDay($query, $property, '<=', $value[0], $soloFormat)
             ],
             'gt' => [
-                'query' => function($query, $value, $property) use ($soloFormat) {
-                    $column = $this->wrapDateColumn($query, $property);
-                    $date = $this->parseDate($value[0], $soloFormat);
-                    if ($date === null) {
-                        return;
-                    }
-                    $query->whereRaw(
-                        "{$column} > ?",
-                        [$date]
-                    );
-                }
+                'query' => fn ($query, $value, $property) => $this->compareParsedDay($query, $property, '>', $value[0], $soloFormat)
             ],
             'gte' => [
-                'query' => function($query, $value, $property) use ($soloFormat) {
-                    $column = $this->wrapDateColumn($query, $property);
-                    $date = $this->parseDate($value[0], $soloFormat);
-                    if ($date === null) {
-                        return;
-                    }
-                    $query->whereRaw(
-                        "{$column} >= ?",
-                        [$date]
-                    );
-                }
+                'query' => fn ($query, $value, $property) => $this->compareParsedDay($query, $property, '>=', $value[0], $soloFormat)
             ],
             'bw' => [
                 'query' => function($query, $value, $property) use ($soloFormat) {
@@ -235,15 +228,8 @@ class DateFilter extends BaseAdvancedFilter
                     if ($startDate === null || $endDate === null) {
                         return;
                     }
-                    $column = $this->wrapDateColumn($query, $property);
 
-                    $query->whereRaw(
-                        "{$column} between ? and ?",
-                        [
-                            $startDate,
-                            $endDate
-                        ]
-                    );
+                    $this->betweenDays($query, $property, $startDate, $endDate);
                 }
             ],
             'in' => [
@@ -260,9 +246,17 @@ class DateFilter extends BaseAdvancedFilter
                         }
                         $dates[] = $date;
                     }
-                    $column = $this->wrapDateColumn($query, $property);
-                    $placeholders = implode(',', array_fill(0, count($list), '?'));
-                    $query->whereRaw("{$column} IN ({$placeholders})", $dates);
+
+                    if ($this->withTime) {
+                        $query->whereIn($property, $dates);
+                        return;
+                    }
+
+                    $query->where(function ($any) use ($dates, $property): void {
+                        foreach ($dates as $date) {
+                            $any->orWhere(fn ($day) => $this->compareDay($day, $property, '=', $date));
+                        }
+                    });
                 }
             ],
             'relative' => [
@@ -293,14 +287,7 @@ class DateFilter extends BaseAdvancedFilter
                     [$startMonth, $startYear] = $startParsed;
                     [$endMonth, $endYear] = $endParsed;
 
-                    $startKey = ($startYear * 100) + $startMonth;
-                    $endKey = ($endYear * 100) + $endMonth;
-                    $column = $query->getGrammar()->wrap($property);
-
-                    $query->whereRaw(
-                        "(YEAR({$column}) * 100 + MONTH({$column})) BETWEEN ? AND ?",
-                        [$startKey, $endKey]
-                    );
+                    $this->betweenMonths($query, $property, $startMonth, $startYear, $endMonth, $endYear);
                 }
             ],
             'null' => [

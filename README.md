@@ -261,6 +261,9 @@ Examples:
 
 JSON path columns (`meta->label`) are supported and wrapped/cast for `LIKE` and raw checks.
 
+Only `bw` and `nbw` (`Ali%`) can use an index on the column; `con`, `ncon`, `ew` and `new`
+(`%Ali%`, `%Ali`) read every row the rest of the query leaves, whatever the indexes.
+
 ### NumberAdvancedFilter
 Operators:
 - `eq`, `neq`
@@ -293,6 +296,12 @@ Examples (separator defaults to comma `,`):
 Date parsing uses `query_builder_custom.dates.filter.date`, then `dates.date`, then
 `config('app.date_format_solo', 'd/m/Y')`. Month operators use `dates.filter.month`, then
 `dates.month`, then `m/Y`. Per-field overrides: `new DateFilter($format, $monthFormat)`.
+
+Days and months are compared as bounds on the bare column, never through `DATE()`,
+`MONTH()` or `YEAR()`, so an index on the column can be used: `eq|10/02/2026` is
+`event_date >= '2026-02-10' AND event_date < '2026-02-11'`, `my|02/2026` is
+`event_date >= '2026-02-01' AND event_date < '2026-03-01'`. The rows are the ones
+`DATE(event_date)` reads, on DATE, DATETIME and TIMESTAMP columns alike.
 
 ### DateTimeFilter
 
