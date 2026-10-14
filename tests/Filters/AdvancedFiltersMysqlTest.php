@@ -50,7 +50,7 @@ final class AdvancedFiltersMysqlTest extends TestCase
 
             $this->assertSame(['Alpha', 'Alina'], $this->applyFilter($filter, ['e', ''], 'note'));
             $this->assertSame(['Alpha', 'Alina'], $this->applyFilter($filter, ['missing', ''], 'note'));
-            $this->assertSame(['Alina', 'Bob', 'Carl'], $this->applyFilter($filter, ['ne', ''], 'note'));
+            $this->assertSame(['Bob', 'Carl'], $this->applyFilter($filter, ['ne', ''], 'note'));
 
             $this->assertSame(['Alpha', 'Alina'], $this->applyFilter($filter, ['con', 'Al'], 'meta->label'));
         } finally {
