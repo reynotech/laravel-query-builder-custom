@@ -53,9 +53,14 @@ class DistinctValuesQueryBuilder extends Builder
             perPage: $perPage ?? config('query_builder_custom.distinct.per_page', 50),
             cursorName: $cursorKey
         );
-        $paginator->through(static fn ($item) => $item->{$valueAlias});
 
-        return $paginator;
+        // The cursors are read from the rows, so they must be resolved before the rows become bare values.
+        $payload = $paginator->toArray();
+        $payload['data'] = $paginator->getCollection()
+            ->map(static fn ($item) => $item->{$valueAlias})
+            ->all();
+
+        return $payload;
     }
 
     /**
